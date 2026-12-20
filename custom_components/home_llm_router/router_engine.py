@@ -166,3 +166,62 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     na = sum(x * x for x in a) ** 0.5
     nb = sum(x * x for x in b) ** 0.5
     return dot / (na * nb + 1e-10)
+
+
+class KevComplexityGate:
+    """Kev (SystemOne) complexity gate.
+
+    Posts one `noul` question to a kev-compatible `/v1/systemone` endpoint and
+    returns P(complex) in [0, 1]. Any failure (timeout, HTTP error, malformed
+    response) returns None so the caller can fall back to semantic routing.
+    """
+
+    DEFAULT_INSTRUCTIONS = (
+        "你是智能家居语音助手的前置分类器。判断用户这句话应该交给哪种模型处理。\n"
+        "简单任务：单步的设备控制或直接查询（开关灯、调温度、查天气、查传感器状态、播放音乐、设闹钟）。\n"
+        "复杂任务：需要多步推理、规划、比较多个选项、解释原因、排查故障、创作或开放式知识问答。"
+    )
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str = "kev-latest",
+        timeout: float = 10.0,
+        threshold: float = 0.5,
+        instructions: str = "",
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        if self.base_url.endswith("/v1"):
+            self.base_url = self.base_url[: -len("/v1")]
+        self.model = model or "kev-latest"
+        self.timeout = float(timeout)
+        self.threshold = float(threshold)
+        self.instructions = instructions or self.DEFAULT_INSTRUCTIONS
+
+    async def classify(self, query: str) -> float | None:
+        """Return P(complex) in [0, 1], or None when the gate is unreachable."""
+        payload = {
+            "state": {"query": query},
+            "model": self.model,
+            "questions": {
+                "complexity": {
+                    "type": "noul",
+                    "instructions": self.instructions,
+                    "criteria": {
+                        "true": "复杂任务：需要多步推理、规划、比较或解释",
+                        "false": "简单任务：单步指令或直接查询",
+                    },
+                }
+            },
+        }
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(f"{self.base_url}/v1/systemone", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            return float(data["answers"]["complexity"]["noul"])
+        except Exception as err:  # noqa: BLE001 - gate failure must degrade, not break routing
+            _LOGGER.warning("Kev complexity gate failed (%s): %s", type(err).__name__, err)
+            return None

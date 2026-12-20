@@ -85,6 +85,8 @@ class RouterConversationAgent(ConversationEntity):
         self.hass = hass
         self.config_store = RouterConfigStore(hass)
         self.task_router: TaskRouter | None = None
+        self.complexity_gate: "KevComplexityGate | None" = None
+        self._last_routing: dict[str, Any] | None = None
         self._session_backend_cache: dict[str, str] = {}
         self._init_lock = asyncio.Lock()
         self._initialized = False
@@ -115,7 +117,28 @@ class RouterConversationAgent(ConversationEntity):
                     _LOGGER.exception("TaskRouter initialization failed")
             else:
                 self.task_router = None
+
+            gate_cfg = config.complexity
+            if gate_cfg and gate_cfg.enabled and gate_cfg.base_url:
+                from .router_engine import KevComplexityGate
+
+                self.complexity_gate = KevComplexityGate(
+                    base_url=gate_cfg.base_url,
+                    model=gate_cfg.model,
+                    timeout=gate_cfg.timeout,
+                    threshold=gate_cfg.threshold,
+                    instructions=gate_cfg.instructions,
+                )
+            else:
+                self.complexity_gate = None
             self._initialized = True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Expose the last routing decision for observability."""
+        if not self._last_routing:
+            return None
+        return {"last_routing": self._last_routing}
 
     @property
     def supported_languages(self) -> list[str] | str:
@@ -154,7 +177,10 @@ class RouterConversationAgent(ConversationEntity):
         await self.async_initialize()
 
         conv_id = user_input.conversation_id
-        if conv_id and conv_id in self._session_backend_cache:
+        # With the complexity gate on, every turn is classified on its own.
+        # A per-conversation cache would pin later (possibly complex) turns to
+        # whatever backend an earlier simple turn picked.
+        if conv_id and not self.complexity_gate and conv_id in self._session_backend_cache:
             cached_id = self._session_backend_cache[conv_id]
             _LOGGER.debug("Router cache hit for conv=%s → backend=%s", conv_id, cached_id)
             target = self._find_agent(cached_id)
@@ -170,13 +196,37 @@ class RouterConversationAgent(ConversationEntity):
             )
 
         route_result: RoutingResult | None = None
+        complexity: float | None = None
 
-        if self.task_router and self.task_router.initialized:
+        # 1) kev complexity gate (simple vs complex) — takes precedence when enabled
+        if self.complexity_gate is not None:
+            complexity = await self.complexity_gate.classify(user_input.text)
+            if complexity is not None:
+                is_complex = complexity >= self.complexity_gate.threshold
+                cfg = self.config_store.data.complexity
+                target_id = (cfg.complex_target if is_complex else cfg.simple_target) if cfg else ""
+                backend = next((b for b in backends if b.entity_id == target_id), None)
+                if backend:
+                    route_result = RoutingResult(
+                        backend=backend,
+                        category="complex" if is_complex else "simple",
+                        confidence=complexity,
+                        source="kev-complex" if is_complex else "kev-simple",
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Kev gate target %s not among %d backends, falling back to semantic routing",
+                        target_id, len(backends),
+                    )
+
+        # 2) semantic routing (embedding similarity)
+        if route_result is None and self.task_router and self.task_router.initialized:
             try:
                 route_result = await self.task_router.route(user_input.text, backends)
             except Exception:
                 _LOGGER.exception("Routing failed, falling back")
 
+        # 3) fallback chain
         if not route_result:
             fallback_id = self.config_store.data.fallback
             fallback_backend = next(
@@ -196,15 +246,26 @@ class RouterConversationAgent(ConversationEntity):
                 user_input,
             )
 
-        if conv_id:
+        if conv_id and not self.complexity_gate:
             self._session_backend_cache[conv_id] = route_result.backend.entity_id
 
+        self._last_routing = {
+            "query": user_input.text[:80],
+            "source": route_result.source,
+            "category": route_result.category,
+            "confidence": round(route_result.confidence, 4),
+            "complexity": complexity,
+            "backend": route_result.backend.entity_id,
+        }
+        self.async_write_ha_state()
+
         _LOGGER.info(
-            "Router: query=%.60s category=%s confidence=%.2f source=%s backend=\"%s\" (%s)",
+            "Router: query=%.60s category=%s confidence=%.2f source=%s complexity=%s backend=\"%s\" (%s)",
             user_input.text,
             route_result.category or "-",
             route_result.confidence,
             route_result.source,
+            ("%.4f" % complexity) if complexity is not None else "-",
             route_result.backend.name,
             route_result.backend.entity_id,
         )

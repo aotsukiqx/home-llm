@@ -122,6 +122,14 @@ The fine-tuning dataset and training scripts are included in this repository:
 
 ## Changelog
 
+### v0.5.2 — 2026-12-20
+
+- **Kev complexity gate** — Optional per-turn decision step via a kev/SystemOne-compatible `/v1/systemone` endpoint. A `noul` question (`complexity`) returns P(complex); `>= threshold` routes to the configured **complex** backend, otherwise to the **simple** backend. Configured in the Router options UI (enable, base URL, model, threshold, timeout, simple/complex target dropdowns from the added models list, classifier instructions) and via `router_configure.complexity`.
+- **Per-turn classification with the gate on** — The per-conversation backend cache is bypassed while the gate is enabled (each turn is classified independently); with the gate off the old behaviour is unchanged.
+- **Graceful degradation** — Gate failure (timeout/HTTP error/malformed response) logs a warning and falls through to semantic routing, then the fallback chain.
+- **Observability** — Every decision logs `complexity=… source=kev-simple|kev-complex|semantic|fallback`; the router entity exposes `last_routing` as a state attribute.
+- **Backward-compatible storage** — `complexity` is an optional key in `.storage/home_llm_router.router_config`; old configs load unchanged.
+
 ### v0.5.1 — 2026-07-28
 
 - **Route priority** — Added `priority` field to routing rules (default 100, lower = higher). Used as tiebreaker when similarity scores are equal. Configurable in route edit UI and via `router_configure` service.

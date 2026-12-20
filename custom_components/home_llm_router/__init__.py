@@ -144,6 +144,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: LocalLLMConfigEntry) -> 
                         )
                     ],
                     vol.Optional("fallback"): vol.Any(str, None),
+                    vol.Optional("complexity"): vol.Schema(
+                        {
+                            vol.Optional("enabled", default=False): bool,
+                            vol.Optional("base_url", default=""): str,
+                            vol.Optional("model", default="kev-latest"): str,
+                            vol.Optional("timeout", default=10.0): float,
+                            vol.Optional("threshold", default=0.5): float,
+                            vol.Optional("simple_target", default=""): str,
+                            vol.Optional("complex_target", default=""): str,
+                            vol.Optional("instructions", default=""): str,
+                        }
+                    ),
                 }
             ),
             supports_response=SupportsResponse.OPTIONAL,

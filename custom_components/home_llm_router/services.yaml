@@ -99,3 +99,9 @@ router_configure:
       required: false
       selector:
         text:
+    complexity:
+      name: Kev Complexity Gate
+      description: Optional kev (SystemOne) complexity gate. When enabled, P(complex) >= threshold routes to complex_target, otherwise to simple_target; kev failure falls back to semantic routing.
+      required: false
+      selector:
+        object:

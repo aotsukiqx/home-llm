@@ -655,12 +655,24 @@ class OptionsFlow(BaseOptionsFlow):
                     dimensions=int(user_input.get("emb_dimensions", 1024)),
                 )
 
-            from .router_config import RouterConfigData
+            from .router_config import ComplexityGateConfig, RouterConfigData
             existing = await router.config_store.async_load()
+            old_gate = existing.complexity
+            complexity = ComplexityGateConfig(
+                enabled=bool(user_input.get("kev_enabled", False)),
+                base_url=user_input.get("kev_base_url", ""),
+                model=user_input.get("kev_model", "kev-latest"),
+                timeout=float(user_input.get("kev_timeout", 10.0)),
+                threshold=float(user_input.get("kev_threshold", 0.5)),
+                simple_target=user_input.get("kev_simple_target", ""),
+                complex_target=user_input.get("kev_complex_target", ""),
+                instructions=user_input.get("kev_instructions", old_gate.instructions if old_gate else ""),
+            )
             new_config = RouterConfigData(
                 embedding=emb_config,
                 routes=existing.routes,
                 fallback=user_input.get("fallback"),
+                complexity=complexity,
             )
             await router.config_store.async_save(new_config)
             router._initialized = False
@@ -709,6 +721,56 @@ class OptionsFlow(BaseOptionsFlow):
             )
 
         routes_count = len(current_config.routes)
+        current_gate = current_config.complexity
+
+        # --- Kev complexity gate (optional) ---
+        schema[vol.Optional(
+            "kev_enabled",
+            default=bool(current_gate and current_gate.enabled),
+        )] = BooleanSelector(BooleanSelectorConfig())
+        schema[vol.Optional(
+            "kev_base_url",
+            default=current_gate.base_url if current_gate else "http://127.0.0.1:8009",
+        )] = TextSelector(TextSelectorConfig())
+        schema[vol.Optional(
+            "kev_model",
+            default=current_gate.model if current_gate else "kev-latest",
+        )] = TextSelector(TextSelectorConfig())
+        schema[vol.Optional(
+            "kev_threshold",
+            default=current_gate.threshold if current_gate else 0.5,
+        )] = NumberSelector(
+            NumberSelectorConfig(min=0.01, max=0.99, step=0.01, mode=NumberSelectorMode.BOX)
+        )
+        schema[vol.Optional(
+            "kev_timeout",
+            default=current_gate.timeout if current_gate else 10.0,
+        )] = NumberSelector(
+            NumberSelectorConfig(min=1, max=60, step=1, mode=NumberSelectorMode.BOX)
+        )
+        if backend_options:
+            simple_default = (current_gate.simple_target if current_gate and current_gate.simple_target else backend_options[0]["value"])
+            complex_default = (current_gate.complex_target if current_gate and current_gate.complex_target else backend_options[0]["value"])
+            schema[vol.Optional(
+                "kev_simple_target",
+                default=simple_default,
+            )] = SelectSelector(
+                SelectSelectorConfig(options=backend_options, mode=SelectSelectorMode.DROPDOWN)
+            )
+            schema[vol.Optional(
+                "kev_complex_target",
+                default=complex_default,
+            )] = SelectSelector(
+                SelectSelectorConfig(options=backend_options, mode=SelectSelectorMode.DROPDOWN)
+            )
+        else:
+            schema[vol.Optional("kev_simple_target", default=current_gate.simple_target if current_gate else "")] = TextSelector(TextSelectorConfig())
+            schema[vol.Optional("kev_complex_target", default=current_gate.complex_target if current_gate else "")] = TextSelector(TextSelectorConfig())
+        schema[vol.Optional(
+            "kev_instructions",
+            default=current_gate.instructions if current_gate else "",
+        )] = TextSelector(TextSelectorConfig(multiline=True))
+
         return self.async_show_form(
             step_id="router",
             data_schema=vol.Schema(schema),
@@ -798,6 +860,7 @@ class OptionsFlow(BaseOptionsFlow):
                 embedding=existing_config.embedding,
                 routes=route_objs,
                 fallback=existing_config.fallback,
+                complexity=existing_config.complexity,
             )
             await router.config_store.async_save(new_config)
             router._initialized = False
@@ -854,6 +917,7 @@ class OptionsFlow(BaseOptionsFlow):
                     embedding=existing_config.embedding,
                     routes=route_objs,
                     fallback=existing_config.fallback,
+                    complexity=existing_config.complexity,
                 )
                 await router.config_store.async_save(new_config)
                 router._initialized = False

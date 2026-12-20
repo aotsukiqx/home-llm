@@ -420,13 +420,21 @@
         "step": {
             "router": {
                 "title": "Router Agent — Embedding Service",
-                "description": "Configure the embedding API for semantic routing. The API must be OpenAI-compatible (e.g. OpenAI, Azure, or any proxy supporting the /v1/embeddings endpoint).",
+                "description": "Configure the embedding API for semantic routing and the optional Kev complexity gate (simple → chosen fast model, complex → chosen strong model). The API must be OpenAI-compatible (e.g. OpenAI, Azure, or any proxy supporting the /v1/embeddings endpoint).",
                 "data": {
                     "emb_base_url": "API Base URL",
                     "emb_api_key": "API Key",
                     "emb_model": "Model name",
                     "emb_dimensions": "Embedding dimensions",
-                    "fallback": "Fallback backend"
+                    "fallback": "Fallback backend",
+                    "kev_enabled": "Enable Kev complexity gate",
+                    "kev_base_url": "Kev base URL (SystemOne, e.g. http://127.0.0.1:8009)",
+                    "kev_model": "Kev model name",
+                    "kev_threshold": "Complexity threshold (P(complex) ≥ threshold → complex)",
+                    "kev_timeout": "Kev timeout (seconds)",
+                    "kev_simple_target": "Simple task → model",
+                    "kev_complex_target": "Complex task → model",
+                    "kev_instructions": "Classifier instructions (optional)"
                 }
             },
             "router_routes": {

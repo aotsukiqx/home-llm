@@ -68,12 +68,60 @@ class RouteDefinition:
 
 
 @dataclass
+class ComplexityGateConfig:
+    """Kev (SystemOne) complexity gate configuration.
+
+    When enabled, every request is classified as simple or complex by the kev
+    decision service (POST {base_url}/v1/systemone, noul question "complexity").
+    P(complex) >= threshold goes to complex_target, otherwise simple_target.
+    Both targets are entity_ids chosen from the added models list.
+    """
+
+    enabled: bool = False
+    base_url: str = ""
+    model: str = "kev-latest"
+    timeout: float = 10.0
+    threshold: float = 0.5
+    simple_target: str = ""
+    complex_target: str = ""
+    instructions: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> ComplexityGateConfig | None:
+        if not data or not isinstance(data, dict):
+            return None
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            base_url=str(data.get("base_url", "")),
+            model=str(data.get("model", "kev-latest")),
+            timeout=float(data.get("timeout", 10.0)),
+            threshold=float(data.get("threshold", 0.5)),
+            simple_target=str(data.get("simple_target", "")),
+            complex_target=str(data.get("complex_target", "")),
+            instructions=str(data.get("instructions", "")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "base_url": self.base_url,
+            "model": self.model,
+            "timeout": self.timeout,
+            "threshold": self.threshold,
+            "simple_target": self.simple_target,
+            "complex_target": self.complex_target,
+            "instructions": self.instructions,
+        }
+
+
+@dataclass
 class RouterConfigData:
     """Complete router configuration."""
 
     embedding: EmbeddingConfig | None = None
     routes: list[RouteDefinition] = field(default_factory=list)
     fallback: str | None = None  # fallback backend entity_id
+    complexity: ComplexityGateConfig | None = None  # optional kev complexity gate
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RouterConfigData:
@@ -84,6 +132,7 @@ class RouterConfigData:
             embedding=embedding,
             routes=[RouteDefinition.from_dict(r) for r in raw_routes],
             fallback=data.get("fallback"),
+            complexity=ComplexityGateConfig.from_dict(data.get("complexity")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -93,6 +142,8 @@ class RouterConfigData:
         }
         if self.fallback:
             result["fallback"] = self.fallback
+        if self.complexity:
+            result["complexity"] = self.complexity.to_dict()
         return result
 
 
@@ -112,4 +163,4 @@ class RoutingResult:
     backend: BackendInfo
     category: str | None = None
     confidence: float = 0.0
-    source: str = "semantic"  # "semantic" | "fallback" | "cache"
+    source: str = "semantic"  # "semantic" | "fallback" | "cache" | "kev-simple" | "kev-complex"
