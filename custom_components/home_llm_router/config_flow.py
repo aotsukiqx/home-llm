@@ -730,7 +730,7 @@ class OptionsFlow(BaseOptionsFlow):
         )] = BooleanSelector(BooleanSelectorConfig())
         schema[vol.Optional(
             "kev_base_url",
-            default=current_gate.base_url if current_gate else "http://127.0.0.1:8009",
+            default=current_gate.base_url if current_gate else "",
         )] = TextSelector(TextSelectorConfig())
         schema[vol.Optional(
             "kev_model",
