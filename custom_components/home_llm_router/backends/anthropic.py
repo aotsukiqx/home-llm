@@ -12,7 +12,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm, json as ha_json
 
-from voluptuous_openapi import convert as convert_to_openapi
+try: # HA >= 2026.9
+    from probatio import to_openapi as convert_to_openapi
+except ModuleNotFoundError: # HA < 2026.9
+    from voluptuous_openapi import convert as convert_to_openapi
 
 from custom_components.home_llm_router.const import (
     CONF_CHAT_MODEL,
@@ -39,7 +42,7 @@ from custom_components.home_llm_router.const import (
 )
 
 from custom_components.home_llm_router.entity import LocalLLMClient, TextGenerationResult
-from custom_components.home_llm_router.utils import get_file_contents_base64, parse_tool_arguments_with_repair_fallback
+from custom_components.home_llm_router.utils import get_file_contents_base64, parse_tool_arguments_with_repair_fallback, tool_result_data
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -102,7 +105,7 @@ def _convert_to_anthropic_messages(
             if content:
                 messages.append({"role": "assistant", "content": content})
         elif message.role == "tool_result":
-            tool_result = message.tool_result if hasattr(message, 'tool_result') else {}
+            tool_result = tool_result_data(message)
             if tool_result_to_str:
                 result_content = ha_json.json_dumps(tool_result) if isinstance(tool_result, dict) else str(tool_result)
             else:

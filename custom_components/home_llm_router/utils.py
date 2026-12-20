@@ -1,4 +1,6 @@
+from contextlib import suppress
 from functools import partial
+import inspect
 import time
 import logging
 import os
@@ -25,7 +27,10 @@ from homeassistant.util import color, package as package_util, json as ha_json
 from homeassistant.util.package import is_installed
 
 
-from voluptuous_openapi import convert as convert_to_openapi
+try: # HA >= 2026.9
+    from probatio import to_openapi as convert_to_openapi
+except ModuleNotFoundError: # HA < 2026.9
+    from voluptuous_openapi import convert as convert_to_openapi
 
 from .const import (
     DOMAIN,
@@ -56,6 +61,31 @@ class MissingQuantizationException(Exception):
 class LlamaCppPythonInstallError(HomeAssistantError):
     """Raised when llama-cpp-python cannot be installed from the hosted wheels."""
 
+def wrap_tool_result(data: Any) -> Any:
+    """Wrap tool result data in llm.ToolResult on Home Assistant versions that require it.
+
+    Home Assistant 2026.10 changed ToolResultContent.result from a plain JSON object to an
+    llm.ToolResult. Older versions expect the raw data instead, so this returns data
+    unchanged when llm.ToolResult is not available.
+    """
+    tool_result_cls = getattr(llm, "ToolResult", None)
+    if tool_result_cls is not None:
+        return tool_result_cls(data=data)
+    return data
+
+def tool_result_data(message: conversation.ToolResultContent) -> Any:
+    """Return the payload data of a tool result content across Home Assistant versions.
+
+    Reading the deprecated ToolResultContent.tool_result property logs a deprecation
+    warning on Home Assistant 2026.10+ and fails with an AttributeError when result is a
+    plain dict, so this unwraps result.data when present and falls back to the raw
+    tool_result field on older versions.
+    """
+    result = getattr(message, "result", None)
+    if result is not None:
+        return getattr(result, "data", result)
+    return getattr(message, "tool_result", None)
+
 class MalformedToolCallException(Exception):
     def __init__(self, agent_id: str, tool_call_id: str, tool_name: str, tool_args: str, error_msg: str):
         super().__init__(agent_id, tool_call_id, tool_name, tool_args, error_msg)
@@ -72,7 +102,7 @@ class MalformedToolCallException(Exception):
             ),
             conversation.ToolResultContent(
             self.agent_id, self.tool_call_id, self.tool_name, 
-            {"error": f"Error occurred calling tool with args='{self.tool_args}': {self.error_msg}" }
+            wrap_tool_result({"error": f"Error occurred calling tool with args='{self.tool_args}': {self.error_msg}" })
         )]
 
 def closest_color(requested_color: tuple[int, int, int]) -> str:
@@ -90,20 +120,26 @@ def closest_color(requested_color: tuple[int, int, int]) -> str:
             closest_name = name
     return closest_name
 
+_COMBINATOR_CLASSES = (vol.All, vol.Any, vol.Union, vol.SomeOf)
+
 def flatten_vol_schema(schema):
+    """Flatten a voluptuous/probatio schema into the argument names it defines."""
     flattened = []
     def _flatten(current_schema, prefix=''):
         if isinstance(current_schema, vol.Schema):
-            if isinstance(current_schema.schema, vol.validators._WithSubValidators):
+            if isinstance(current_schema.schema, _COMBINATOR_CLASSES):
                 for subval in current_schema.schema.validators:
                     _flatten(subval, prefix)
             elif isinstance(current_schema.schema, dict):
                 for key, val in current_schema.schema.items():
                     _flatten(val, prefix + str(key) + '/')
-        elif isinstance(current_schema, vol.validators._WithSubValidators):
+        elif isinstance(current_schema, _COMBINATOR_CLASSES):
             for subval in current_schema.validators:
                 _flatten(subval, prefix)
-        elif callable(current_schema):
+        elif isinstance(current_schema, dict):
+            for key, val in current_schema.items():
+                _flatten(val, prefix + str(key) + '/')
+        else:
             flattened.append(prefix[:-1] if prefix else prefix)
     _flatten(schema)
     return flattened
@@ -184,13 +220,31 @@ def _load_extension():
     except ModuleNotFoundError:
         pass
     
+def _get_config_dir() -> str:
+    """Return the config directory this integration is installed under."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 def validate_llama_cpp_python_installation():
     """
     Spawns another process and tries to import llama.cpp to avoid crashing the main process
     """
     mp_ctx = multiprocessing.get_context('spawn') # required because of aio
-    process = mp_ctx.Process(target=_load_extension)
-    process.start()
+    # A spawned child gets a fresh sys.modules but inherits the parent's sys.path
+    # (spawn snapshots it during start()). HA >= 2026.9 launches python with -P
+    # so the config dir is no longer on sys.path and the child cannot re-import
+    # this module. Mount the config dir just long enough for start() to snapshot it.
+    config_dir = _get_config_dir()
+    was_mounted = config_dir in sys.path
+    if not was_mounted:
+        sys.path.insert(0, config_dir)
+    try:
+        process = mp_ctx.Process(target=_load_extension)
+        process.start()
+    finally:
+        if not was_mounted:
+            with suppress(ValueError):
+                sys.path.remove(config_dir)
+            sys.path_importer_cache.pop(config_dir, None)
     process.join()
 
     if process.exitcode != 0:
@@ -289,6 +343,17 @@ def _install_package_with_stderr(
         return process.returncode == 0, stderr_text
 
 
+def pip_install_kwargs(config_dir: str) -> dict[str, Any]:
+    """Return keyword arguments for pip installs across Home Assistant versions.
+
+    Home Assistant 2026.11 removed the config_dir parameter from
+    requirements.pip_kwargs. Detect the parameter instead of comparing version
+    numbers so this works on any release, pre-release or fork.
+    """
+    if "config_dir" in inspect.signature(pip_kwargs).parameters:
+        return pip_kwargs(config_dir)
+    return pip_kwargs()
+
 def install_llama_cpp_python(
     config_dir: str,
     force_reinstall: bool = False,
@@ -318,7 +383,7 @@ def install_llama_cpp_python(
         wheel_location = f"https://github.com/acon96/llama-cpp-python/releases/download/{specific_version}/llama_cpp_python-{specific_version}-py3-none-linux_{platform_suffix}.whl"
 
     install_success, install_error = _install_package_with_stderr(
-        wheel_location, reinstall=force_reinstall, **pip_kwargs(config_dir)
+        wheel_location, reinstall=force_reinstall, **pip_install_kwargs(config_dir)
     )
 
     if install_success:
@@ -437,12 +502,13 @@ def get_oai_formatted_messages(
                     ]
                 })
         elif message.role == "tool_result":
+            tool_result = tool_result_data(message)
             if tool_result_to_str:
-                content = json_helper.json_dumps(message.tool_result)
+                content = json_helper.json_dumps(tool_result)
             else:
                 content = [{
                     "name": message.tool_name,
-                    "response": { "result": message.tool_result },
+                    "response": { "result": tool_result },
                     }
                 ]
             messages.append({

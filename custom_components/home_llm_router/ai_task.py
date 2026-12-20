@@ -6,7 +6,10 @@ from enum import StrEnum
 from typing import Any
 
 import voluptuous as vol
-from voluptuous_openapi import convert as convert_to_openapi
+try: # HA >= 2026.9
+    from probatio import to_openapi as convert_to_openapi
+except ModuleNotFoundError: # HA < 2026.9
+    from voluptuous_openapi import convert as convert_to_openapi
 
 from homeassistant.helpers import llm
 from homeassistant.components import ai_task, conversation
@@ -59,6 +62,7 @@ class ResultExtractionMethod(StrEnum):
 class SubmitResponseTool(llm.Tool):
     name = "submit_response"
     description = "Submit the structured response payload for the AI task"
+    integration = DOMAIN
 
     def __init__(self, parameters_schema: vol.Schema):
         self.parameters = parameters_schema
@@ -68,8 +72,8 @@ class SubmitResponseTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict:
-        return tool_input.tool_args or {}
+    ) -> llm.ToolResult:
+        return llm.ToolResult(data=tool_input.tool_args or {})
 
 
 class SubmitResponseAPI(llm.API):

@@ -59,7 +59,7 @@ from .backends.generic_openai import GenericOpenAIAPIClient, GenericOpenAIRespon
 from .backends.tailored_openai import TextGenerationWebuiClient, LlamaCppServerClient
 from .backends.ollama import OllamaAPIClient
 from .backends.anthropic import AnthropicAPIClient
-from .utils import get_llama_cpp_python_version, download_model_from_hf
+from .utils import get_llama_cpp_python_version, download_model_from_hf, wrap_tool_result
 from .router_agent import RouterConversationAgent
 
 _LOGGER = logging.getLogger(__name__)
@@ -379,22 +379,24 @@ class HassServiceTool(llm.Tool):
     ALLOWED_SERVICES: Final[list[str]] = SERVICE_TOOL_ALLOWED_SERVICES
     ALLOWED_DOMAINS: Final[list[str]] = SERVICE_TOOL_ALLOWED_DOMAINS
 
+    integration: Final[str] = DOMAIN
+
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
         """Call the tool."""
         try:
             domain, service = tuple(tool_input.tool_args["service"].split("."))
         except ValueError:
-            return { "result": "unknown service" }
+            return wrap_tool_result({ "result": "unknown service" })
 
         target_device = tool_input.tool_args["target_device"]
 
         if domain not in self.ALLOWED_DOMAINS or service not in self.ALLOWED_SERVICES:
-            return { "result": "unknown service" }
+            return wrap_tool_result({ "result": "unknown service" })
 
         if domain == "script" and service not in ["reload", "turn_on", "turn_off", "toggle"]:
-            return { "result": "unknown service" }
+            return wrap_tool_result({ "result": "unknown service" })
 
         service_data = {ATTR_ENTITY_ID: target_device}
         for attr in ALLOWED_SERVICE_CALL_ARGUMENTS:
@@ -409,9 +411,9 @@ class HassServiceTool(llm.Tool):
             )
         except Exception:
             _LOGGER.exception("Failed to execute service for model")
-            return { "result": "failed" }
+            return wrap_tool_result({ "result": "failed" })
 
-        return { "result": "success" }
+        return wrap_tool_result({ "result": "success" })
 
 class HomeLLMAPI(llm.API):
     """
